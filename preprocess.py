@@ -43,11 +43,15 @@ def frame_to_model_input(frame: np.ndarray, size: int = IMG_SIZE) -> np.ndarray:
 
 def preprocess_canvas(canvas: np.ndarray, size: int = IMG_SIZE) -> np.ndarray:
     """
-    Prepare an air-writing canvas (grayscale or BGR) for CNN inference.
+    Prepare an air-writing canvas (grayscale) for CNN inference.
+    Applies the same blur + Otsu pipeline used during training.
     Returns shape (1, size, size, 1).
     """
     if canvas.ndim == 3:
         canvas = cv2.cvtColor(canvas, cv2.COLOR_BGR2GRAY)
-    resized    = cv2.resize(canvas, (size, size))
+    blurred    = cv2.GaussianBlur(canvas, (3, 3), 0)
+    _, binary  = cv2.threshold(blurred, 0, 255,
+                               cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    resized    = cv2.resize(binary, (size, size))
     normalised = resized.astype(np.float32) / 255.0
     return normalised[np.newaxis, ..., np.newaxis]

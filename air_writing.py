@@ -22,7 +22,7 @@ import numpy as np
 import mediapipe as mp
 import tensorflow as tf
 
-from config import (CNN_MODEL_PATH, HAND_LANDMARKER_PATH, CLASSES,
+from config import (STROKE_MODEL_PATH, HAND_LANDMARKER_PATH, CLASSES,
                     AIR_CANVAS_SIZE, AIR_TRAIL_THICKNESS,
                     AIR_IMG_SIZE, MAX_TRAIL_POINTS,
                     MIN_DETECTION_CONF, MIN_TRACKING_CONF)
@@ -48,16 +48,19 @@ def draw_hand(frame, landmarks, h, w):
 # ─── Constants ────────────────────────────────────────────────────────────────
 PAUSE_THRESHOLD_SEC = 1.5   # seconds without movement → trigger recognition
 MIN_POINTS_TO_PRED  = 10    # minimum trail points before attempting prediction
+PINCH_THRESHOLD     = 0.06  # normalised distance (0-1) to activate the pen
 
 
 def run_air_writing():
-    # Load model
-    if not tf.io.gfile.exists(CNN_MODEL_PATH):
-        print(f"[ERROR] No model found at {CNN_MODEL_PATH}.")
-        print("Train first:  python train_cnn.py")
+    # Load stroke model (trained on synthetic air-writing strokes)
+    if not tf.io.gfile.exists(STROKE_MODEL_PATH):
+        print(f"[ERROR] No stroke model found at {STROKE_MODEL_PATH}.")
+        print("Run these steps first:")
+        print("  1. python generate_stroke_data.py")
+        print("  2. python train_stroke_cnn.py")
         return
 
-    model = tf.keras.models.load_model(CNN_MODEL_PATH)
+    model = tf.keras.models.load_model(STROKE_MODEL_PATH)
     print("Model loaded.")
 
     BaseOptions        = mp.tasks.BaseOptions
@@ -110,33 +113,46 @@ def run_air_writing():
             for hand_lms in result.hand_landmarks:
                 draw_hand(frame, hand_lms, h, w)
 
-                # Index fingertip = landmark 8
+                # Index fingertip = landmark 8, Thumb tip = landmark 4
                 lm8 = hand_lms[8]
+                lm4 = hand_lms[4]
                 px  = int(lm8.x * w)
                 py  = int(lm8.y * h)
+
+                # Pinch = thumb tip close to index tip (normalised distance)
+                pinch_dist = np.hypot(lm4.x - lm8.x, lm4.y - lm8.y)
+                pen_active = pinch_dist < PINCH_THRESHOLD
+
+                # Visual indicator: green circle = drawing, red = pen lifted
+                dot_color = (0, 255, 0) if pen_active else (0, 0, 255)
+                cv2.circle(frame, (px, py), 10, dot_color, -1)
+                label = "PEN ON" if pen_active else "PEN OFF"
+                cv2.putText(frame, label, (px + 14, py + 5),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.55, dot_color, 2)
 
                 # Map camera coords → canvas coords
                 cx = int(lm8.x * AIR_CANVAS_SIZE)
                 cy = int(lm8.y * AIR_CANVAS_SIZE)
 
-                if last_pt is not None:
-                    dist = np.hypot(cx - last_pt[0], cy - last_pt[1])
-                    if dist > 3:
+                if pen_active:
+                    if last_pt is not None:
+                        dist = np.hypot(cx - last_pt[0], cy - last_pt[1])
+                        if dist > 3:
+                            points.append((cx, cy))
+                            if len(points) > MAX_TRAIL_POINTS:
+                                points.pop(0)
+                            cv2.line(canvas, last_pt, (cx, cy),
+                                     255, AIR_TRAIL_THICKNESS)
+                            last_move_time = time.time()
+                            predicted_once = False  # new movement -> unlock
+                    else:
                         points.append((cx, cy))
-                        if len(points) > MAX_TRAIL_POINTS:
-                            points.pop(0)
-                        cv2.line(canvas, last_pt, (cx, cy),
-                                 255, AIR_TRAIL_THICKNESS)
-                        last_move_time = time.time()
-                        predicted_once = False  # new movement -> unlock
+                    last_pt = (cx, cy)
                 else:
-                    points.append((cx, cy))
+                    # Pen lifted — break the stroke so lines don't span gaps
+                    last_pt = None
 
-                last_pt         = (cx, cy)
                 finger_detected = True
-
-                # Blue dot on live frame
-                cv2.circle(frame, (px, py), 8, (255, 100, 0), -1)
 
         if not finger_detected:
             last_pt = None
